@@ -1,0 +1,25 @@
+# Seed Asset: Load a local CSV file as a lookup table
+#
+# Docs: https://getbruin.com/docs/bruin/assets/seed
+
+name: ingestion.payment_lookup
+
+type: duckdb.seed
+
+# Path to the CSV file (relative to this .asset.yml file).
+parameters:
+  path: payment_lookup.csv
+
+columns:
+  - name: payment_type_id
+    type: integer
+    description: TLC payment_type code (0-6) for yellow/green taxi trips
+    primary_key: true
+    checks:
+      - name: not_null
+      - name: unique
+  - name: payment_type_name
+    type: string
+    description: Human-readable label for the payment type (e.g. credit_card, cash)
+    checks:
+      - name: not_null
