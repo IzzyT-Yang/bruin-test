@@ -4,10 +4,6 @@ type: python
 image: python:3.11
 connection: duckdb-default
 
-# Serialize with ingestion.payment_lookup: same DuckDB file cannot be written by two processes in parallel.
-depends:
-  - ingestion.payment_lookup
-
 materialization:
   type: table
   strategy: append
@@ -150,14 +146,29 @@ def _parse_date(s: str) -> date:
 
 
 def _months_in_run_window(start_s: str, end_s: str) -> Iterable[tuple[int, int]]:
-    """Calendar months that can contain pickups in [BRUIN_START_DATE, BRUIN_END_DATE) (end exclusive)."""
+    """
+    Yields all (year, month) tuples for full calendar months that may contain pickups 
+    within the range [start_s, end_s) (end exclusive).
+
+    For example, if start_s = "2022-01-15" and end_s = "2022-03-05", the function will yield:
+    (2022, 1), (2022, 2), (2022, 3)
+    because pickups could be present in those months.
+
+    This is useful for constructing information about which monthly source files need to be
+    downloaded to cover the required date range.
+    """
+    # Convert input strings to date objects, ignoring time components if present
     start_d = _parse_date(start_s)
     end_d = _parse_date(end_s)
+    # If the run window is empty or reversed, return nothing
     if end_d <= start_d:
         return
+    # Subtract one day because the range is end-exclusive; use the last possible real date
     last_d = end_d - timedelta(days=1)
+    # Track current year/month and the final year/month
     y, m = start_d.year, start_d.month
     end_y, end_m = last_d.year, last_d.month
+    # Loop over months, yielding (year, month) for each
     while (y, m) <= (end_y, end_m):
         yield y, m
         if m == 12:
@@ -191,7 +202,30 @@ def _coalesce_dropoff(raw: pd.DataFrame) -> pd.Series:
 
 
 def materialize() -> pd.DataFrame:
-    """Fetch TLC monthly parquet per README; append-only raw rows plus lineage fields."""
+    """
+    Loads TLC taxi trip data for a specified period and set of taxi types, combining monthly parquet files into
+    a single DataFrame with standardized fields and tracking columns for data lineage.
+
+    Process Explanation:
+    1. Reads the pipeline execution window (start and end dates) and taxi types from environment variables.
+    2. For each requested taxi type (e.g., 'yellow', 'green') and for each month in the run window:
+        a. Constructs the expected filename and download URL for the TLC trip data parquet file.
+        b. Attempts to download and load the parquet file. If not found (404 or request error), skips to next file.
+        c. If file is empty, skips.
+        d. Ensures the 'store_and_fwd_flag' column (if present) is of type string.
+        e. Adds/standardizes the following columns:
+            - 'pickup_datetime' (coalesced from different raw columns)
+            - 'dropoff_datetime' (coalesced from different raw columns)
+            - 'taxi_type' (current taxi type, e.g., 'yellow')
+            - 'source_file' (filename of the parquet source)
+            - 'extracted_at' (timestamp of extraction)
+        f. Filters rows to only include pickups within the execution window [start_ts, end_ts).
+        g. Fills with null values any columns required in OUTPUT_COLUMNS that are missing from the file.
+        h. Appends the processed DataFrame for this batch to a list.
+    3. After processing all months/types:
+        a. If no valid frames, returns an empty DataFrame with the correct columns.
+        b. Otherwise, concatenates all processed DataFrames into a single DataFrame and returns it.
+    """
     start_date = os.environ["BRUIN_START_DATE"]
     end_date = os.environ["BRUIN_END_DATE"]
     raw_vars = os.environ.get("BRUIN_VARS", "{}")

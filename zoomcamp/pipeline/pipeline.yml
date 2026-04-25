@@ -1,3 +1,5 @@
+# Local DuckDB uses a single file; multiple writers cannot run in parallel.
+# Run: bruin run ./pipeline.yml --workers 1  (see Bruin docs: Concurrency & Resource Limits)
 name: nyc_taxi
 schedule: daily
 start_date: "2022-01-01"
